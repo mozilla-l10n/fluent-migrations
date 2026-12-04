@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 import os
 import sys
+import time
 
 from typing import Dict
 
 import requests
+
+MAX_ATTEMPTS = 2
+RETRY_DELAY = 30  # seconds
 
 
 def get_token() -> str | None:
@@ -23,7 +27,7 @@ def gh_post(session: requests.Session, url: str, json_data: Dict):
     return r.json()
 
 
-def find_open_target_pr(session: requests.Session) -> str:
+def find_open_target_pr(session: requests.Session) -> str | None:
     url = "https://api.github.com/repos/mozilla-l10n/firefox-l10n-source/pulls"
     prs = gh_get(session, url, state="open", per_page=100)
     open_prs = [pr for pr in prs if pr.get("title") == "Update messages"]
@@ -31,7 +35,7 @@ def find_open_target_pr(session: requests.Session) -> str:
     if len(open_prs) > 1:
         sys.exit("ERROR: More than one open PR with title 'Update messages'. Aborting.")
 
-    return open_prs[0].get("number")
+    return open_prs[0].get("number") if open_prs else None
 
 
 def comment_if_needed(session: requests.Session, pr_number: str) -> None:
@@ -58,11 +62,24 @@ def main():
 
     with requests.Session() as s:
         s.headers.update(headers)
-        pr_number = find_open_target_pr(s)
-        if pr_number:
-            comment_if_needed(s, pr_number)
-        else:
-            sys.exit("ERROR: No open PRs with title 'Update messages'.")
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                pr_number = find_open_target_pr(s)
+                if pr_number:
+                    comment_if_needed(s, pr_number)
+                    return
+                error = "No open PRs with title 'Update messages'."
+            except requests.RequestException as e:
+                error = f"Request failed: {e}"
+
+            if attempt < MAX_ATTEMPTS:
+                print(
+                    f"WARNING: {error} Retrying in {RETRY_DELAY}s "
+                    f"(attempt {attempt}/{MAX_ATTEMPTS})."
+                )
+                time.sleep(RETRY_DELAY)
+
+        sys.exit(f"ERROR: {error}")
 
 
 if __name__ == "__main__":
